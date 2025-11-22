@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ORBIT: Neural Search</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- TensorFlow.js and MobileNet -->
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.11.0"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.0"></script>
+
+    <!-- Firebase SDKs (v9 compat) -->
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore-compat.js"></script>
+
+    <!-- FontAwesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" />
+
+    <style>
+        .drop-zone {
+            transition: all 0.3s ease;
+        }
+        .drop-zone.dragover {
+            border-color: #3b82f6;
+            background-color: #eff6ff;
+        }
+        @keyframes fadeIn {
+            from { opacity: 0; transform: translateY(10px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+        .result-card {
+            animation: fadeIn 0.3s ease-out forwards;
+        }
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f1f1; 
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #cbd5e1; 
+            border-radius: 10px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #94a3b8; 
+        }
+        /* Match Gauge Animation */
+        .gauge-fill {
+            transition: width 1s ease-out;
+        }
+        
+        /* Camera Modal Animation */
+        @keyframes slideUp { from { transform: translateY(100%); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+        .animate-slide-up { animation: slideUp 0.3s ease-out forwards; }
+    </style>
+</head>
+<body class="bg-gray-50 text-gray-800 min-h-screen font-sans">
+
+    <!-- Header -->
+    <header class="bg-white shadow-sm sticky top-0 z-50">
+        <div class="max-w-7xl mx-auto px-4 py-4 flex items-center justify-between">
+            <div class="flex items-center gap-3">
+                <div class="w-10 h-10 bg-emerald-600 rounded-lg flex items-center justify-center text-white text-xl">
+                    <i class="fa-solid fa-satellite-dish"></i>
+                </div>
+                <div>
+                    <h1 class="text-xl font-bold tracking-tight">ORBIT <span class="text-emerald-600">Search</span></h1>
+                    <p class="text-xs text-gray-500">Spatial Color & Shape Recognition</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-4 text-sm">
+                 <span id="auth-status" class="flex items-center gap-2 text-gray-400">
+                    <i class="fa-solid fa-circle text-[10px]"></i> Connecting...
+                </span>
+            </div>
+        </div>
+    </header>
+
+    <!-- CAMERA MODAL -->
+    <div id="camera-modal" class="hidden fixed inset-0 bg-black/95 z-[100] flex flex-col items-center justify-center p-4 animate-slide-up">
+        <div class="relative w-full max-w-lg bg-black rounded-2xl overflow-hidden shadow-2xl border border-gray-800 aspect-[3/4] md:aspect-[4/3]">
+            <video id="camera-feed" autoplay playsinline class="w-full h-full object-cover"></video>
+            <canvas id="camera-canvas" class="hidden"></canvas>
+            
+            <!-- Controls -->
+            <div class="absolute bottom-6 left-0 right-0 flex justify-center items-center gap-8">
+                <button onclick="closeCamera()" class="w-12 h-12 rounded-full bg-gray-800/60 backdrop-blur text-white hover:bg-gray-700 transition-colors flex items-center justify-center border border-gray-600">
+                    <i class="fa-solid fa-xmark text-xl"></i>
+                </button>
+                <button onclick="capturePhoto()" class="w-20 h-20 rounded-full bg-white border-4 border-emerald-500 shadow-lg shadow-emerald-500/20 hover:scale-105 active:scale-95 transition-transform flex items-center justify-center">
+                    <div class="w-16 h-16 bg-emerald-50 rounded-full border-2 border-emerald-200"></div>
+                </button>
+                <div class="w-12 h-12"></div> <!-- Spacer for visual balance -->
+            </div>
+        </div>
+        <p class="text-gray-400 text-xs mt-4 font-medium">Position product in center</p>
+    </div>
+
+    <main class="max-w-7xl mx-auto px-4 py-8 space-y-8">
+
+        <!-- Status Bar -->
+        <div id="status-bar" class="hidden bg-emerald-50 border border-emerald-200 text-emerald-800 px-4 py-4 rounded-lg flex items-center gap-4 shadow-sm sticky top-20 z-40">
+            <i class="fa-solid fa-circle-notch fa-spin text-xl"></i>
+            <div class="flex-1">
+                <div class="flex justify-between mb-1">
+                    <span id="status-text" class="font-medium">Initializing...</span>
+                    <span id="status-percent" class="font-bold">0%</span>
+                </div>
+                <div class="w-full bg-emerald-200 rounded-full h-2">
+                    <div id="status-progress" class="bg-emerald-600 h-2 rounded-full transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-8">
+            
+            <!-- LEFT COLUMN: CONTROLS (3 Cols) -->
+            <div class="lg:col-span-4 space-y-6">
+                
+                <!-- 1. Search Input -->
+                <div class="bg-white p-5 rounded-xl shadow-sm border border-gray-200">
+                    <h2 class="text-sm font-bold text-gray-700 uppercase tracking-wide mb-4">Input Source</h2>
+                    
+                    <!-- Tabs -->
+                    <div class="flex border-b border-gray-200 mb-4 text-xs font-medium">
+                        <button onclick="switchTab('image')" id="tab-image" class="flex-1 py-2 border-b-2 border-emerald-600 text-emerald-600">Image Match</button>
+                        <button onclick="switchTab('text')" id="tab-text" class="flex-1 py-2 border-b-2 border-transparent text-gray-400 hover:text-gray-600">Text Filter</button>
+                    </div>
+
+                    <!-- IMAGE SEARCH -->
+                    <div id="panel-image" class="flex flex-col">
+                        <div id="drop-zone" class="drop-zone border-2 border-dashed border-gray-300 rounded-xl h-48 flex flex-col items-center justify-center cursor-pointer hover:bg-gray-50 relative overflow-hidden group transition-all">
+                            
+                            <!-- Upload / Camera Placeholder -->
+                            <div id="drop-placeholder" class="text-center p-4 group-hover:scale-105 transition-transform w-full">
+                                <i class="fa-solid fa-cloud-arrow-up text-3xl text-gray-300 mb-2"></i>
+                                <p class="text-xs font-medium text-gray-500">Click to Upload Query</p>
+                                
+                                <!-- Camera Button -->
+                                <div class="mt-3 pt-3 border-t border-gray-100 w-full flex justify-center">
+                                    <button onclick="event.stopPropagation(); startCamera();" type="button" class="text-[10px] font-bold text-emerald-600 bg-emerald-50 hover:bg-emerald-100 hover:text-emerald-700 px-3 py-1.5 rounded-full transition-colors flex items-center gap-1.5 shadow-sm border border-emerald-100">
+                                        <i class="fa-solid fa-camera"></i> Use Camera
+                                    </button>
+                                </div>
+                            </div>
+
+                            <img id="query-preview" class="hidden w-full h-full object-contain z-10 bg-gray-50" />
+                            <div id="query-analysis" class="hidden absolute bottom-0 left-0 right-0 bg-black/80 backdrop-blur-sm text-white p-2 text-xs">
+                                <span class="text-yellow-400 font-bold">AI Detected:</span> <span id="query-category-tag">...</span>
+                            </div>
+                            <input type="file" id="query-upload" accept="image/*" class="hidden">
+                        </div>
+                        
+                        <div class="mt-4">
+                            <div class="flex justify-between text-[10px] font-bold text-gray-400 mb-1 uppercase">
+                                <span>Algorithm Balance</span>
+                            </div>
+                            <div class="bg-gray-100 p-3 rounded-lg flex items-center gap-3">
+                                <span class="text-xs text-gray-500 font-medium">Color</span>
+                                <input type="range" id="weight-slider" min="0" max="100" value="65" class="flex-1 h-1 bg-gray-300 rounded-lg appearance-none cursor-pointer accent-emerald-600">
+                                <span class="text-xs text-gray-500 font-medium">Shape</span>
+                            </div>
+                        </div>
+
+                        <button onclick="performImageSearch()" class="w-full mt-4 bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-lg font-bold shadow-lg shadow-emerald-200 transition-all flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-search"></i> Find Best Match
+                        </button>
+                    </div>
+
+                    <!-- TEXT SEARCH -->
+                    <div id="panel-text" class="hidden flex-col space-y-4">
+                        <input type="text" id="text-search-input" placeholder="UPC, Color, or Name..." 
+                            class="w-full border border-gray-300 rounded-lg px-4 py-3 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 outline-none text-sm"
+                            onkeypress="if(event.key === 'Enter') performTextSearch()">
+                        <div class="flex flex-wrap gap-2" id="suggested-tags">
+                            <span class="text-xs text-gray-400 italic">Index images to see tags</span>
+                        </div>
+                        <button onclick="performTextSearch()" class="w-full bg-emerald-600 text-white py-2 rounded-lg font-bold text-sm">Filter</button>
+                    </div>
+                </div>
+
+                <!-- 2. Index Manager -->
+                <div class="bg-white p-5 rounded-xl shadow-sm border border-gray-200">
+                    <h2 class="text-sm font-bold text-gray-700 uppercase tracking-wide mb-4">Database</h2>
+                    
+                    <div class="flex items-center justify-between mb-4">
+                        <div class="text-xs text-gray-500">
+                            <span id="db-count" class="text-lg font-bold text-gray-800">0</span> items indexed
+                        </div>
+                        <button onclick="clearLocalData()" class="text-[10px] text-red-400 hover:text-red-600 underline">Clear DB</button>
+                    </div>
+
+                    <!-- Upload Local -->
+                    <div class="mb-4">
+                        <button onclick="document.getElementById('catalog-upload').click()" class="w-full border border-gray-300 hover:bg-gray-50 text-gray-600 py-2 rounded-lg text-xs font-bold transition-colors flex items-center justify-center gap-2">
+                            <i class="fa-solid fa-folder-plus"></i> Add Local Folder
+                        </button>
+                        <input type="file" id="catalog-upload" multiple webkitdirectory directory accept="image/*" class="hidden" />
+                    </div>
+
+                    <!-- Cloud Actions -->
+                    <div class="grid grid-cols-2 gap-2">
+                        <button onclick="toggleCloudPanel('import')" class="bg-blue-50 text-blue-600 hover:bg-blue-100 py-2 rounded-lg text-xs font-bold transition-colors">
+                            Import Code
+                        </button>
+                        <button onclick="toggleCloudPanel('publish')" class="bg-emerald-50 text-emerald-600 hover:bg-emerald-100 py-2 rounded-lg text-xs font-bold transition-colors">
+                            Publish Code
+                        </button>
+                    </div>
+
+                    <!-- Cloud Panel (Hidden) -->
+                    <div id="cloud-panel" class="hidden mt-4 pt-4 border-t border-gray-100">
+                        <div id="cloud-mode-import" class="hidden space-y-2">
+                            <p class="text-[10px] text-gray-400 uppercase font-bold">Import from Cloud</p>
+                            <div class="flex gap-2">
+                                <input id="import-code" type="text" placeholder="CODE" class="w-20 text-center border rounded text-sm uppercase tracking-widest">
+                                <button onclick="loadFromCloud()" class="flex-1 bg-blue-600 text-white text-xs rounded font-bold">Load</button>
+                            </div>
+                        </div>
+                        <div id="cloud-mode-publish" class="hidden space-y-2">
+                            <p class="text-[10px] text-gray-400 uppercase font-bold">Publish to Cloud</p>
+                            <input id="dataset-name" type="text" placeholder="Dataset Name" class="w-full border rounded px-2 py-1 text-xs">
+                            <button onclick="saveToCloud()" class="w-full bg-emerald-600 text-white py-1.5 rounded text-xs font-bold">Generate Code</button>
+                            <div id="publish-result" class="hidden text-center mt-2 bg-emerald-50 p-2 rounded border border-emerald-100">
+                                <span class="text-[10px] text-gray-500 block">Share Code</span>
+                                <span id="share-code-display" class="text-lg font-mono font-bold text-emerald-700 select-all">----</span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- RIGHT COLUMN: RESULTS (8 Cols) -->
+            <div class="lg:col-span-8 space-y-6">
+                
+                <!-- BEST MATCH HERO -->
+                <div id="hero-section" class="hidden bg-white rounded-xl shadow-md border border-emerald-100 overflow-hidden">
+                    <div class="bg-gradient-to-r from-emerald-600 to-teal-600 px-4 py-2 flex justify-between items-center">
+                        <h2 class="text-white text-sm font-bold uppercase tracking-wider"><i class="fa-solid fa-star mr-2"></i>Best Match</h2>
+                        <span id="hero-score" class="bg-white/20 text-white px-2 py-0.5 rounded text-xs font-bold backdrop-blur-sm">98% Match</span>
+                    </div>
+                    
+                    <div class="p-6 grid grid-cols-2 gap-8">
+                        <!-- Query Side -->
+                        <div class="text-center border-r border-gray-100 pr-8">
+                            <p class="text-xs text-gray-400 uppercase font-bold mb-2">Your Query</p>
+                            <div class="h-48 flex items-center justify-center bg-gray-50 rounded-lg border border-gray-200 p-2">
+                                <img id="hero-query-img" class="max-h-full max-w-full object-contain mix-blend-multiply">
+                            </div>
+                        </div>
+
+                        <!-- Result Side -->
+                        <div class="text-center relative">
+                            <p class="text-xs text-emerald-600 uppercase font-bold mb-2">Top Result</p>
+                            <div class="h-48 flex items-center justify-center bg-emerald-50/30 rounded-lg border-2 border-emerald-500 p-2 relative">
+                                <img id="hero-result-img" class="max-h-full max-w-full object-contain mix-blend-multiply">
+                                <div class="absolute bottom-0 right-0 bg-emerald-600 text-white text-[10px] font-bold px-2 py-1 rounded-tl-lg">
+                                    #1
+                                </div>
+                            </div>
+                            
+                            <!-- Metadata -->
+                            <div class="mt-4 text-left space-y-2">
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs text-gray-400 font-bold">UPC</span>
+                                    <span id="hero-upc" class="text-sm font-mono font-bold text-gray-800 bg-gray-100 px-2 py-0.5 rounded select-all"></span>
+                                </div>
+                                <div class="flex items-center justify-between">
+                                    <span class="text-xs text-gray-400 font-bold">Category</span>
+                                    <span id="hero-category" class="text-xs text-gray-600"></span>
+                                </div>
+                                
+                                <!-- Match Gauge -->
+                                <div class="mt-2">
+                                    <div class="flex justify-between text-[10px] text-gray-400 mb-1">
+                                        <span>Confidence</span>
+                                        <span id="hero-confidence-text">0%</span>
+                                    </div>
+                                    <div class="h-2 bg-gray-200 rounded-full overflow-hidden">
+                                        <div id="hero-gauge" class="h-full bg-emerald-500 w-0 gauge-fill"></div>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+
+                <!-- OTHER RESULTS GRID -->
+                <div>
+                    <h3 class="text-sm font-bold text-gray-700 uppercase tracking-wide mb-4 flex justify-between items-center">
+                        <span>Alternative Matches</span>
+                        <span class="text-xs font-normal text-gray-400 normal-case" id="results-meta">Waiting for search...</span>
+                    </h3>
+                    
+                    <div id="results-grid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-4">
+                        <!-- Empty State -->
+                        <div class="col-span-full h-40 flex flex-col items-center justify-center text-gray-300 border-2 border-dashed border-gray-200 rounded-xl bg-gray-50/50">
+                            <i class="fa-solid fa-magnifying-glass text-2xl mb-2 opacity-30"></i>
+                            <p class="text-xs font-medium">Results will appear here</p>
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+        </div>
+
+    </main>
+
+    <script>
+        // --- 1. CONFIGURATION FOR DEPLOYMENT (REQUIRED FOR FILE SHARING) ---
+        // If you are sharing this file manually via email/slack, paste your Firebase credentials here.
+        // You can get these from the Firebase Console -> Project Settings -> Your Apps -> Config
+        let firebaseConfig = {
+            // apiKey: "PASTE_YOUR_API_KEY_HERE",
+            // authDomain: "...",
+            // projectId: "...",
+            // storageBucket: "...",
+            // messagingSenderId: "...",
+            // appId: "..."
+        };
+
+        // Logic to use the preview environment's config if available (DO NOT EDIT THIS LINE)
+        if (typeof __firebase_config !== 'undefined') {
+            try { firebaseConfig = JSON.parse(__firebase_config); } catch(e) {}
+        }
+
+        // --- APP STATE ---
+        let app, auth, db, user;
+        let appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app';
+        let model = null;
+        let database = []; 
+        let knownTags = new Set(); 
+        
+        // --- DOM ---
+        const els = {
+            // Status
+            statusBar: document.getElementById('status-bar'),
+            statusText: document.getElementById('status-text'),
+            statusProgress: document.getElementById('status-progress'),
+            statusPercent: document.getElementById('status-percent'),
+            authStatus: document.getElementById('auth-status'),
+            dbCount: document.getElementById('db-count'),
+            
+            // Controls
+            weightSlider: document.getElementById('weight-slider'),
+            queryInput: document.getElementById('query-upload'),
+            queryPreview: document.getElementById('query-preview'),
+            queryAnalysis: document.getElementById('query-analysis'),
+            queryCategoryTag: document.getElementById('query-category-tag'),
+            dropPlaceholder: document.getElementById('drop-placeholder'),
+            dropZone: document.getElementById('drop-zone'),
+            textInput: document.getElementById('text-search-input'),
+            catalogInput: document.getElementById('catalog-upload'),
+            suggestedTags: document.getElementById('suggested-tags'),
+            
+            // Panels
+            panelImage: document.getElementById('panel-image'),
+            panelText: document.getElementById('panel-text'),
+            tabImage: document.getElementById('tab-image'),
+            tabText: document.getElementById('tab-text'),
+            
+            // Cloud
+            cloudPanel: document.getElementById('cloud-panel'),
+            cloudModeImport: document.getElementById('cloud-mode-import'),
+            cloudModePublish: document.getElementById('cloud-mode-publish'),
+            importCode: document.getElementById('import-code'),
+            datasetName: document.getElementById('dataset-name'),
+            shareCodeDisplay: document.getElementById('share-code-display'),
+            publishResult: document.getElementById('publish-result'),
+
+            // Results - Hero
+            heroSection: document.getElementById('hero-section'),
+            heroQueryImg: document.getElementById('hero-query-img'),
+            heroResultImg: document.getElementById('hero-result-img'),
+            heroScore: document.getElementById('hero-score'),
+            heroUpc: document.getElementById('hero-upc'),
+            heroCategory: document.getElementById('hero-category'),
+            heroGauge: document.getElementById('hero-gauge'),
+            heroConfidenceText: document.getElementById('hero-confidence-text'),
+            
+            // Results - Grid
+            resultsGrid: document.getElementById('results-grid'),
+            resultsMeta: document.getElementById('results-meta'),
+        };
+
+        // --- DATABASE ---
+        const LocalDB = {
+            DB_NAME: 'OrbitDB_v2', 
+            STORE_NAME: 'indexStore',
+            init: function() {
+                return new Promise((resolve, reject) => {
+                    const req = indexedDB.open(this.DB_NAME, 1);
+                    req.onupgradeneeded = (e) => { e.target.result.createObjectStore(this.STORE_NAME); };
+                    req.onsuccess = (e) => resolve(e.target.result);
+                    req.onerror = (e) => reject(e);
+                });
+            },
+            save: async function(data) {
+                try {
+                    const db = await this.init();
+                    const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                    tx.objectStore(this.STORE_NAME).put(data, 'current_index');
+                } catch(e) { console.error(e); }
+            },
+            load: async function() {
+                try {
+                    const db = await this.init();
+                    return new Promise((resolve) => {
+                        const tx = db.transaction(this.STORE_NAME, 'readonly');
+                        const req = tx.objectStore(this.STORE_NAME).get('current_index');
+                        req.onsuccess = (e) => resolve(e.target.result);
+                        req.onerror = () => resolve(null);
+                    });
+                } catch(e) { return null; }
+            },
+            clear: async function() {
+                 const db = await this.init();
+                 const tx = db.transaction(this.STORE_NAME, 'readwrite');
+                 tx.objectStore(this.STORE_NAME).clear();
+                 database = []; knownTags.clear(); finalizeDatabase();
+                 alert("Database cleared.");
+            }
+        };
+        async function clearLocalData() { await LocalDB.clear(); }
+
+        // --- CAMERA LOGIC ---
+        let videoStream = null;
+        const cameraModal = document.getElementById('camera-modal');
+        const videoEl = document.getElementById('camera-feed');
+        
+        window.startCamera = async () => {
+            try {
+                videoStream = await navigator.mediaDevices.getUserMedia({ 
+                    video: { facingMode: 'environment' } 
+                });
+                videoEl.srcObject = videoStream;
+                cameraModal.classList.remove('hidden');
+            } catch (err) {
+                alert("Camera error: " + err.message);
+            }
+        };
+        
+        window.closeCamera = () => {
+            if (videoStream) {
+                videoStream.getTracks().forEach(track => track.stop());
+                videoStream = null;
+            }
+            cameraModal.classList.add('hidden');
+        };
+        
+        window.capturePhoto = () => {
+            if (!videoStream) return;
+            const canvas = document.getElementById('camera-canvas');
+            canvas.width = videoEl.videoWidth;
+            canvas.height = videoEl.videoHeight;
+            const ctx = canvas.getContext('2d');
+            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+            
+            const dataUrl = canvas.toDataURL('image/jpeg');
+            const img = new Image();
+            img.src = dataUrl;
+            img.onload = () => {
+                els.queryPreview.src = dataUrl;
+                els.queryPreview.classList.remove('hidden');
+                els.dropPlaceholder.classList.add('hidden');
+                els.queryAnalysis.classList.remove('hidden');
+                getCategory(img).then(cat => els.queryCategoryTag.innerText = cat);
+                setTimeout(() => performImageSearch(), 100);
+                closeCamera();
+            };
+        };
+
+        // --- INIT ---
+        async function init() {
+            try {
+                if (Object.keys(firebaseConfig).length === 0) {
+                    console.warn("Firebase Config Missing - Cloud features disabled.");
+                } else {
+                    if (firebase.apps.length === 0) { app = firebase.initializeApp(firebaseConfig); } 
+                    else { app = firebase.app(); }
+                    auth = firebase.auth();
+                    db = firebase.firestore();
+                    initAuth();
+                }
+            } catch (e) { console.error("Firebase error", e); }
+
+            try { model = await mobilenet.load({ version: 2, alpha: 1.0 }); } catch (err) {}
+            const localData = await LocalDB.load();
+            if(localData && localData.length > 0) {
+                database = localData;
+                database.forEach(item => { if(item.category) knownTags.add(item.category); });
+                finalizeDatabase();
+            }
+        }
+
+        async function initAuth() {
+            auth.onAuthStateChanged((u) => {
+                if (u) { user = u; els.authStatus.innerHTML = `<i class="fa-solid fa-circle text-emerald-500 text-[10px]"></i> Online`; } 
+                else { signIn(); }
+            });
+        }
+        async function signIn() {
+            if (typeof __initial_auth_token !== 'undefined' && __initial_auth_token) { await auth.signInWithCustomToken(__initial_auth_token); } 
+            else { await auth.signInAnonymously(); }
+        }
+
+        // --- LOGIC ---
+        function rgbToHsv(r, g, b) { r/=255, g/=255, b/=255; let max=Math.max(r,g,b), min=Math.min(r,g,b); let h, s, v=max; let d=max-min; s=max===0?0:d/max; if(max===min){h=0;} else{ switch(max){ case r: h=(g-b)/d+(g<b?6:0); break; case g: h=(b-r)/d+2; break; case b: h=(r-g)/d+4; break; } h/=6; } return [h, s, v]; }
+        function extractSpatialHSV(imgElement) { const cvs = document.createElement('canvas'); cvs.width=128; cvs.height=128; const ctx = cvs.getContext('2d'); ctx.drawImage(imgElement,0,0,128,128); const zones = [{x:0,y:0,w:64,h:64}, {x:64,y:0,w:64,h:64}, {x:0,y:64,w:64,h:64}, {x:64,y:64,w:64,h:64}]; let finalVector = []; zones.forEach(z => { const data = ctx.getImageData(z.x, z.y, z.w, z.h).data; const H_BINS=8, S_BINS=4, V_BINS=4; const hHist=new Array(H_BINS).fill(0), sHist=new Array(S_BINS).fill(0), vHist=new Array(V_BINS).fill(0); const totalPixels = data.length/4; for(let i=0; i<data.length; i+=4) { const [h, s, v] = rgbToHsv(data[i], data[i+1], data[i+2]); hHist[Math.min(Math.floor(h*H_BINS), H_BINS-1)]++; sHist[Math.min(Math.floor(s*S_BINS), S_BINS-1)]++; vHist[Math.min(Math.floor(v*V_BINS), V_BINS-1)]++; } finalVector.push(...hHist.map(v=>v/totalPixels), ...sHist.map(v=>v/totalPixels), ...vHist.map(v=>v/totalPixels)); }); return finalVector; }
+        async function analyzeImage(imgElement) { return tf.tidy(() => { const activation = model.infer(imgElement, true); let vec = Array.from(activation.dataSync()); let mag = Math.sqrt(vec.reduce((s,v)=>s+v*v, 0)); if(mag > 0) vec = vec.map(v => v/mag); return { vector: vec }; }); }
+        async function getCategory(imgElement) { const preds = await model.classify(imgElement); return (preds && preds.length > 0) ? preds[0].className.split(',')[0] : "Unknown"; }
+
+        els.catalogInput.addEventListener('change', async (e) => { const files = Array.from(e.target.files).filter(f => f.type.startsWith('image/')); if (files.length === 0) return; await processBatch(files); });
+        async function processBatch(files) { const total = files.length; const BATCH_SIZE = 50; showStatus(`Indexing ${total} images...`, 0); database = []; knownTags.clear(); let processedCount = 0; for (let i = 0; i < total; i += BATCH_SIZE) { const chunk = files.slice(i, i + BATCH_SIZE); for (const file of chunk) { try { const img = await loadFileToImage(file); const { vector } = await analyzeImage(img); const colorVector = extractSpatialHSV(img); const category = await getCategory(img); const thumb = createThumbnail(img); const upc = file.name.replace(/\.[^/.]+$/, ""); database.push({ id: file.name, upc: upc, category: category, thumbnail: thumb, vector: vector, colorVector: colorVector }); knownTags.add(category); } catch (err) {} processedCount++; if (processedCount % 5 === 0) updateStatusText(`Processing...`, Math.round((processedCount/total)*100)); } await new Promise(r => setTimeout(r, 10)); } updateStatusText("Saving...", 100); setTimeout(hideStatus, 1000); finalizeDatabase(); LocalDB.save(database); }
+        function createThumbnail(imgElement) { const cvs = document.createElement('canvas'); cvs.width=64; cvs.height=64; const ctx = cvs.getContext('2d'); ctx.drawImage(imgElement,0,0,64,64); return cvs.toDataURL('image/jpeg', 0.7); }
+        function finalizeDatabase() { if(els.dbCountDisplay) els.dbCountDisplay.innerText = `${database.length} Items`; updateTagSuggestions(); }
+        function updateTagSuggestions() { const tags = Array.from(knownTags).slice(0, 12); els.suggestedTags.innerHTML = tags.map(t => `<span class="text-[10px] bg-white border border-slate-200 px-2 py-1 rounded cursor-pointer hover:border-brand-500 text-slate-600" onclick="fillSearch('${t}')">${t}</span>`).join(''); }
+
+        window.performImageSearch = async () => {
+            if (els.queryPreview.classList.contains('hidden')) return;
+            showStatus('Searching...', 100);
+            const shapeWeight = parseInt(els.weightSlider.value) / 100; const colorWeight = 1.0 - shapeWeight;
+            const { vector: qVec } = await analyzeImage(els.queryPreview);
+            const qColVec = extractSpatialHSV(els.queryPreview);
+            const startT = performance.now();
+            const res = database.map(item => { const shapeSim = cosineSimilarity(qVec, item.vector); const colorSim = cosineSimilarity(qColVec, item.colorVector); const finalScore = (shapeSim * shapeWeight) + (colorSim * colorWeight); return { ...item, score: finalScore, shapeSim, colorSim }; }).sort((a,b) => b.score - a.score);
+            const endT = performance.now();
+            if(els.resultsMeta) els.resultsMeta.innerText = `Processed in ${((endT-startT)/1000).toFixed(2)}s`;
+            renderResults(res); hideStatus();
+        };
+
+        window.performTextSearch = () => { const q = els.textInput.value.toLowerCase().trim(); if (!q) return; const res = database.filter(i => i.category.toLowerCase().includes(q) || i.upc.toLowerCase().includes(q) || i.id.toLowerCase().includes(q)).map(i => ({...i, score: 1.0})); renderResults(res); };
+
+        function renderResults(res) {
+            els.heroSection.classList.add('hidden');
+            if(res.length === 0) { els.resultsGrid.innerHTML = `<div class="col-span-full text-center text-slate-400 py-12">No matches found</div>`; return; }
+            const best = res[0];
+            if (best.score !== 1.0) {
+                els.heroSection.classList.remove('hidden'); els.heroQueryImg.src = els.queryPreview.src; els.heroResultImg.src = best.thumbnail; els.heroUpc.innerText = best.upc; els.heroCategory.innerText = best.category;
+                const percent = (best.score * 100).toFixed(0); els.heroScore.innerText = `${percent}% Match`; els.heroConfidenceText.innerText = `${percent}%`; els.heroGauge.style.width = `${percent}%`;
+                if(best.score > 0.85) els.heroGauge.className = "h-full bg-emerald-500 gauge-fill"; else if(best.score > 0.6) els.heroGauge.className = "h-full bg-yellow-500 gauge-fill"; else els.heroGauge.className = "h-full bg-red-500 gauge-fill";
+            }
+            const gridItems = (best.score !== 1.0) ? res.slice(1, 13) : res.slice(0, 12);
+            els.resultsGrid.innerHTML = gridItems.map((item, i) => `
+                <div class="result-card bg-white border border-gray-200 rounded-lg overflow-hidden hover:shadow-lg transition-shadow flex flex-col" style="animation-delay: ${i*50}ms">
+                    <div class="h-32 bg-gray-100 relative">
+                        <img src="${item.thumbnail}" class="w-full h-full object-cover mix-blend-multiply">
+                        ${item.score && item.score !== 1.0 ? `<div class="absolute top-1 right-1 bg-black/60 text-white text-[10px] font-bold px-1.5 py-0.5 rounded backdrop-blur-md">${(item.score*100).toFixed(0)}%</div>` : ''}
+                    </div>
+                    <div class="p-2">
+                        <div class="flex justify-between items-center mb-1"><span class="text-[10px] bg-gray-100 px-1.5 py-0.5 rounded text-gray-600 truncate max-w-[80px]">${item.category}</span></div>
+                        <div class="text-xs font-bold text-gray-800 truncate font-mono">${item.upc}</div>
+                    </div>
+                </div>
+            `).join('');
+            
+            els.resultsMeta.innerText = `Showing top ${Math.min(res.length, 12)} matches`;
+        }
+
+        // --- UTILS & CLOUD ---
+        function cosineSimilarity(a, b) { let dot=0, nA=0, nB=0; for(let i=0;i<a.length;i++) { dot+=a[i]*b[i]; nA+=a[i]*a[i]; nB+=b[i]*b[i]; } return (nA===0||nB===0) ? 0 : dot/(Math.sqrt(nA)*Math.sqrt(nB)); }
+        function loadFileToImage(f) { return new Promise(r => { const rd=new FileReader(); rd.onload=e=>{const i=new Image();i.src=e.target.result;i.onload=()=>r(i);}; rd.readAsDataURL(f); }); }
+        window.fillSearch = (t) => { els.textInput.value = t; window.switchTab('text'); window.performTextSearch(); };
+        function showStatus(t,p) { els.statusBar.classList.remove('hidden'); updateStatusText(t,p); }
+        function updateStatusText(t,p) { els.statusText.innerText=t; els.statusPercent.innerText=`${p}%`; els.statusProgress.style.width=`${p}%`; }
+        function hideStatus() { els.statusBar.classList.add('hidden'); }
+        function switchTab(t) {
+            els.panelImage.classList.toggle('hidden', t!=='image'); els.panelText.classList.toggle('hidden', t!=='text');
+            if(t==='image') { els.tabImage.classList.add('text-brand-600', 'bg-white', 'shadow-sm'); els.tabText.classList.remove('text-brand-600', 'bg-white', 'shadow-sm'); els.tabText.classList.add('text-slate-500'); }
+            else { els.tabText.classList.add('text-brand-600', 'bg-white', 'shadow-sm'); els.tabImage.classList.remove('text-brand-600', 'bg-white', 'shadow-sm'); els.tabImage.classList.add('text-slate-500'); }
+        }
+        window.toggleCloudPanel = (mode) => { els.cloudPanel.classList.toggle('hidden'); els.cloudModeImport.classList.toggle('hidden', mode !== 'import'); els.cloudModePublish.classList.toggle('hidden', mode !== 'publish'); };
+        async function retryOperation(fn, retries=3, delay=1000) { for(let i=0; i<retries; i++) { try { return await fn(); } catch(e) { if(i===retries-1) throw e; await new Promise(r=>setTimeout(r, delay*Math.pow(2,i))); } } }
+        function generateShareCode() { const chars="ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; let c=""; for(let i=0;i<4;i++) c+=chars.charAt(Math.floor(Math.random()*chars.length)); return c; }
+        window.saveToCloud = async () => {
+            if (!user) return alert("Not connected"); if (database.length === 0) return alert("Empty Index");
+            const code = generateShareCode(); const name = els.datasetName.value.trim() || `Dataset ${code}`;
+            showStatus("Publishing...", 0); const CHUNK_SIZE=50; const totalChunks=Math.ceil(database.length/CHUNK_SIZE);
+            const ref = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('shared_indices').doc(code);
+            try { for(let i=0; i<totalChunks; i++) { const chunk = database.slice(i*CHUNK_SIZE, (i+1)*CHUNK_SIZE).map(item => ({ id: item.id, upc: item.upc, category: item.category, thumbnail: item.thumbnail, vector: item.vector, colorVector: item.colorVector })); await retryOperation(()=>ref.collection('chunks').doc(`chunk_${i}`).set({items: chunk})); await new Promise(r=>setTimeout(r, 100)); updateStatusText(`Uploading...`, Math.round((i/totalChunks)*100)); } await ref.set({name, totalItems: database.length, createdAt: firebase.firestore.FieldValue.serverTimestamp()}); els.shareCodeDisplay.innerText = code; els.publishResult.classList.remove('hidden'); updateStatusText("Done", 100); setTimeout(hideStatus, 1500); } catch(e) { alert(e.message); hideStatus(); }
+        };
+        window.loadFromCloud = async () => {
+            if (!user) return alert("Not connected"); const code = els.importCode.value.trim().toUpperCase(); if(!code) return;
+            showStatus(`Loading ${code}...`, 0); const ref = db.collection('artifacts').doc(appId).collection('public').doc('data').collection('shared_indices').doc(code);
+            try { const meta = await ref.get(); if(!meta.exists) { hideStatus(); return alert("Invalid Code"); } database = []; knownTags.clear(); const snaps = await ref.collection('chunks').get(); snaps.forEach(doc => { doc.data().items.forEach(item => { database.push(item); if(item.category) knownTags.add(item.category); }); }); finalizeDatabase(); LocalDB.save(database); updateStatusText("Loaded", 100); setTimeout(hideStatus, 1000); } catch(e) { console.error(e); hideStatus(); }
+        };
+
+        els.dropZone.addEventListener('click', () => els.queryInput.click());
+        els.queryInput.addEventListener('change', async (e) => { if(e.target.files[0]) {
+            const img = await loadFileToImage(e.target.files[0]);
+            els.queryPreview.src=img.src; els.queryPreview.classList.remove('hidden'); els.dropPlaceholder.classList.add('hidden'); els.queryAnalysis.classList.remove('hidden');
+            els.queryCategoryTag.innerText = await getCategory(img);
+        }});
+        
+        init();
+    </script>
+</body>
+</html>
